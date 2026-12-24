@@ -1,85 +1,129 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { Miniflare } from 'miniflare'
+import { expect, test } from 'bun:test'
 import { createApp } from '../src/worker/app'
 import { currentUser, type Env } from '../src/worker/auth'
 import type { ManagedUser } from '../src/shared/types'
 
-const runtime = new Miniflare({
-  workers: [
-    {
-      config: {
-        name: 'test-db',
-        compatibilityDate: '2026-11-11',
-        manifest: {
-          mainModule: 'index.js',
-          modules: {
-            'index.js': {
-              type: 'esm',
-              contents:
-                'export default { fetch() { return new Response("test") } }',
-            },
-          },
-        },
-        env: { DB: { type: 'd1', name: 'users-test' } },
-      },
-    },
-  ],
-  port: 0,
-})
-let env: Env
-beforeAll(async () => {
-  const db = await runtime.getD1Database('DB')
-  env = {
-    DB: db as unknown as D1Database,
+type ApiUser = {
+  id: number
+  name: string
+  email: string
+  createdAt: string
+  updatedAt: string
+}
+
+// A small stand-in for sujiv/userManagementSystem (user-api).
+function fakeApi() {
+  const rows: ApiUser[] = []
+  const calls: Array<{ method: string; url: string }> = []
+  let nextId = 1
+  const json = (data: unknown, status = 200) =>
+    Response.json(data, { status })
+
+  const fetchApi = async (
+    input: string,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = new URL(input)
+    const method = init?.method ?? 'GET'
+    calls.push({ method, url: input })
+    const body = init?.body
+      ? (JSON.parse(String(init.body)) as { name?: string; email?: string })
+      : {}
+    const match = url.pathname.match(/^\/users\/(\d+)$/)
+    const id = match ? Number(match[1]) : null
+    const conflict = (email: string) =>
+      json(
+        { status: 409, error: `A user with email ${email} already exists` },
+        409,
+      )
+
+    if (url.pathname === '/users' && method === 'GET') return json(rows)
+    if (url.pathname === '/users' && method === 'POST') {
+      const email = body.email!.trim().toLowerCase()
+      if (rows.some((row) => row.email === email)) return conflict(email)
+      const now = new Date().toISOString()
+      const user = {
+        id: nextId++,
+        name: body.name!.trim(),
+        email,
+        createdAt: now,
+        updatedAt: now,
+      }
+      rows.push(user)
+      return json(user, 201)
+    }
+    if (method === 'PUT' && id !== null) {
+      const user = rows.find((row) => row.id === id)
+      if (!user)
+        return json({ status: 404, error: `User not found with id ${id}` }, 404)
+      const email = body.email!.trim().toLowerCase()
+      if (rows.some((row) => row.email === email && row.id !== id))
+        return conflict(email)
+      user.name = body.name!.trim()
+      user.email = email
+      user.updatedAt = new Date().toISOString()
+      return json(user)
+    }
+    if (method === 'DELETE' && id !== null) {
+      const index = rows.findIndex((row) => row.id === id)
+      if (index === -1)
+        return json({ status: 404, error: `User not found with id ${id}` }, 404)
+      rows.splice(index, 1)
+      return new Response(null, { status: 204 })
+    }
+    return json({ status: 404, error: 'Not Found' }, 404)
+  }
+
+  return { rows, calls, fetchApi }
+}
+
+function setup() {
+  const api = fakeApi()
+  const env: Env = {
+    USER_API_URL: 'https://api.example.test/',
     APP_ORIGIN: 'https://app.example.test',
     ASSETS: {
       fetch: async () => new Response('public page'),
     } as unknown as Fetcher,
   }
-}, 20_000)
-afterAll(() => runtime.dispose())
-
-// This identity seam exists only in the app factory. The Worker entrypoint
-// never reads these test headers and always calls the real auth SDK.
-const app = createApp(async (request) => {
-  const sub = request.headers.get('test-user')
-  return sub ? { sub } : null
-})
-const call = (
-  path: string,
-  user?: string,
-  method = 'GET',
-  body?: unknown,
-  origin = env.APP_ORIGIN!,
-) =>
-  app.request(
-    `https://app.example.test${path}`,
-    {
-      method,
-      headers: {
-        ...(user ? { 'test-user': user } : {}),
-        Origin: origin,
-        'Content-Type': 'application/json',
+  // This identity seam exists only in the app factory. The Worker entrypoint
+  // never reads these test headers and always calls the real auth SDK.
+  const app = createApp(async (request) => {
+    const sub = request.headers.get('test-user')
+    return sub ? { sub } : null
+  }, api.fetchApi)
+  const call = (
+    path: string,
+    user?: string,
+    method = 'GET',
+    body?: unknown,
+    origin = env.APP_ORIGIN!,
+  ) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: {
+          ...(user ? { 'test-user': user } : {}),
+          Origin: origin,
+          'Content-Type': 'application/json',
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    },
-    env,
-  )
-
-const validUser = {
-  name: 'Maya Chen',
-  email: 'maya.chen@example.com',
-  role: 'Admin',
-  department: 'Design',
-  status: 'active',
+      env,
+    )
+  return { api, app, env, call }
 }
 
+const validUser = { name: 'Maya Chen', email: 'maya.chen@example.com' }
+
 test('unauthenticated data routes refuse access and public assets remain public', async () => {
+  const { call } = setup()
   for (const [path, method] of [
     ['/api/users', 'GET'],
     ['/api/users', 'POST'],
-    ['/api/users/absent', 'PATCH'],
-    ['/api/users/absent', 'DELETE'],
+    ['/api/users/1', 'PUT'],
+    ['/api/users/1', 'DELETE'],
   ]) {
     const response = await call(path!, undefined, method)
     expect(response.status).toBe(401)
@@ -87,49 +131,35 @@ test('unauthenticated data routes refuse access and public assets remain public'
   }
   expect(await (await call('/')).text()).toBe('public page')
   expect((await call('/api/health')).status).toBe(200)
+  const session = await call('/api/session', 'alice')
+  expect(await session.json()).toMatchObject({ api: true, user: { sub: 'alice' } })
 })
 
-test('create, edit and delete are isolated by the authenticated owner', async () => {
+test('forwards create, list, update and delete to the user API', async () => {
+  const { api, call } = setup()
+
   const created = await call('/api/users', 'alice', 'POST', {
-    ...validUser,
     name: '  Maya   Chen  ',
     email: '  Maya.Chen@Example.com ',
-    department: '  Design  ',
-    status: 'invited',
   })
   expect(created.status).toBe(201)
   const { user } = (await created.json()) as { user: ManagedUser }
   expect(user).toMatchObject({
+    id: 1,
     name: 'Maya Chen',
     email: 'maya.chen@example.com',
-    role: 'Admin',
-    department: 'Design',
-    status: 'invited',
   })
-  expect(user.updatedAt).toBe(user.createdAt)
+  expect(user.createdAt).toBeTruthy()
+  expect(api.calls.at(-1)).toEqual({
+    method: 'POST',
+    url: 'https://api.example.test/users',
+  })
 
+  const list = await call('/api/users', 'alice')
+  expect(list.status).toBe(200)
   expect(
-    ((await (await call('/api/users', 'alice')).json()) as { users: unknown[] })
-      .users,
+    ((await list.json()) as { users: ManagedUser[] }).users,
   ).toHaveLength(1)
-  expect(
-    ((await (await call('/api/users', 'bob')).json()) as { users: unknown[] })
-      .users,
-  ).toHaveLength(0)
-
-  expect(
-    (
-      await call(`/api/users/${user.id}`, 'bob', 'PATCH', {
-        ...validUser,
-        name: 'Taken over',
-      })
-    ).status,
-  ).toBe(404)
-  expect((await call(`/api/users/${user.id}`, 'bob', 'DELETE')).status).toBe(
-    404,
-  )
-  expect((await call(`/api/users/${user.id}`, 'bob', 'PATCH', validUser))
-    .status).toBe(404)
 
   const duplicate = await call('/api/users', 'alice', 'POST', {
     ...validUser,
@@ -137,30 +167,23 @@ test('create, edit and delete are isolated by the authenticated owner', async ()
   })
   expect(duplicate.status).toBe(409)
   expect(await duplicate.json()).toEqual({
-    error: 'A user with this email already exists.',
+    error: 'A user with email maya.chen@example.com already exists',
   })
 
-  const updated = await call(`/api/users/${user.id}`, 'alice', 'PATCH', {
+  const updated = await call('/api/users/1', 'alice', 'PUT', {
     name: 'Maya Chen-Li',
     email: 'Maya.Chen@example.com',
-    role: 'Manager',
-    department: 'Product',
-    status: 'active',
   })
   expect(updated.status).toBe(200)
   expect(await updated.json()).toMatchObject({
-    user: {
-      id: user.id,
-      name: 'Maya Chen-Li',
-      email: 'maya.chen@example.com',
-      role: 'Manager',
-      department: 'Product',
-      status: 'active',
-    },
+    user: { id: 1, name: 'Maya Chen-Li', email: 'maya.chen@example.com' },
+  })
+  expect(api.calls.at(-1)).toEqual({
+    method: 'PUT',
+    url: 'https://api.example.test/users/1',
   })
 
   const second = await call('/api/users', 'alice', 'POST', {
-    ...validUser,
     name: 'Jon Bell',
     email: 'jon.bell@example.com',
   })
@@ -168,32 +191,38 @@ test('create, edit and delete are isolated by the authenticated owner', async ()
   const { user: secondUser } = (await second.json()) as { user: ManagedUser }
   expect(
     (
-      await call(`/api/users/${secondUser.id}`, 'alice', 'PATCH', {
-        ...validUser,
+      await call(`/api/users/${secondUser.id}`, 'alice', 'PUT', {
+        name: 'Jon Bell',
         email: 'maya.chen@example.com',
       })
     ).status,
   ).toBe(409)
 
-  expect((await call('/api/users/missing', 'alice', 'PATCH', validUser)).status)
-    .toBe(404)
-  expect((await call(`/api/users/${user.id}`, 'alice', 'DELETE')).status).toBe(
-    200,
-  )
-  expect((await call('/api/users/missing', 'alice', 'DELETE')).status).toBe(
+  const missing = await call('/api/users/99', 'alice', 'PUT', validUser)
+  expect(missing.status).toBe(404)
+  expect(await missing.json()).toEqual({
+    error: 'User not found with id 99',
+  })
+  expect((await call('/api/users/abc', 'alice', 'PUT', validUser)).status).toBe(
     404,
   )
+
+  expect((await call('/api/users/1', 'alice', 'DELETE')).status).toBe(200)
+  expect(api.calls.at(-1)).toEqual({
+    method: 'DELETE',
+    url: 'https://api.example.test/users/1',
+  })
+  expect((await call('/api/users/1', 'alice', 'DELETE')).status).toBe(404)
+  expect((await call('/api/users/abc', 'alice', 'DELETE')).status).toBe(404)
+
+  const remaining = await call('/api/users', 'alice')
   expect(
-    ((await (await call('/api/users', 'alice')).json()) as { users: unknown[] })
-      .users,
+    ((await remaining.json()) as { users: ManagedUser[] }).users,
   ).toHaveLength(1)
-  expect(
-    ((await (await call('/api/users', 'bob')).json()) as { users: unknown[] })
-      .users,
-  ).toHaveLength(0)
 })
 
-test('rejects foreign and absent origins, owner spoofing, malformed input and oversized bodies', async () => {
+test('rejects foreign and absent origins, malformed input and oversized bodies', async () => {
+  const { app, call, env } = setup()
   expect(
     (
       await call(
@@ -217,13 +246,10 @@ test('rejects foreign and absent origins, owner spoofing, malformed input and ov
   for (const body of [
     {},
     { ...validUser, name: ' ' },
-    { ...validUser, name: 'x'.repeat(81) },
+    { ...validUser, name: 'x'.repeat(101) },
     { ...validUser, email: 'not-an-email' },
     { ...validUser, email: `a@${'b'.repeat(260)}.com` },
-    { ...validUser, role: 'Owner' },
-    { ...validUser, department: ' ' },
-    { ...validUser, department: 'x'.repeat(61) },
-    { ...validUser, status: 'pending' },
+    { ...validUser, role: 'Admin' },
     { ...validUser, owner_sub: 'bob' },
     [],
     null,
@@ -254,13 +280,57 @@ test('rejects foreign and absent origins, owner spoofing, malformed input and ov
   expect(malformed.status).toBe(400)
 })
 
-test('missing database reports setup and preview identity is limited to loopback and marked preview hosts', async () => {
-  const noDb = await app.request(
+test('reports missing API configuration and an unreachable API', async () => {
+  const { app, call, env } = setup()
+  const noApi = await app.request(
+    'https://app.example.test/api/session',
+    { headers: { 'test-user': 'alice' } },
+    { ...env, USER_API_URL: '' },
+  )
+  expect(await noApi.json()).toMatchObject({ api: false })
+  const notConfigured = await app.request(
     'https://app.example.test/api/users',
     { headers: { 'test-user': 'alice' } },
-    { ...env, DB: undefined },
+    { ...env, USER_API_URL: undefined },
   )
-  expect(noDb.status).toBe(503)
+  expect(notConfigured.status).toBe(503)
+  expect(await notConfigured.json()).toMatchObject({
+    error: expect.stringContaining('USER_API_URL'),
+  })
+
+  const downApp = createApp(
+    async () => ({ sub: 'alice' }),
+    async () => {
+      throw new Error('down')
+    },
+  )
+  const down = await downApp.request(
+    'https://app.example.test/api/users',
+    { headers: { Origin: env.APP_ORIGIN! } },
+    env,
+  )
+  expect(down.status).toBe(502)
+  expect(await down.json()).toEqual({
+    error: 'Could not reach the user API. Please try again.',
+  })
+
+  const wrongHostApp = createApp(
+    async () => ({ sub: 'alice' }),
+    async () => new Response('Not Found', { status: 404 }),
+  )
+  const wrongHost = await wrongHostApp.request(
+    'https://app.example.test/api/users',
+    { headers: { Origin: env.APP_ORIGIN! } },
+    env,
+  )
+  expect(wrongHost.status).toBe(502)
+  expect(await wrongHost.json()).toEqual({
+    error: 'The user API returned an unexpected response. Please try again.',
+  })
+  expect((await call('/api/health')).status).toBe(200)
+})
+
+test('preview identity is limited to loopback and marked preview hosts', async () => {
   expect(
     await currentUser(new Request('https://app.example.test/'), {} as Env),
   ).toBeNull()
@@ -309,22 +379,102 @@ test('missing database reports setup and preview identity is limited to loopback
   ).toBeNull()
 })
 
-test('cloud preview proxy gets a preview session and passes same-origin checks', async () => {
-  const previewEnv = {
-    DB: env.DB,
-    LOCAL_PREVIEW: 'true',
-    ASSETS: env.ASSETS,
+test('open portal option gives a guest session and checks the request origin', async () => {
+  const api = fakeApi()
+  const openEnv: Env = {
+    USER_API_URL: 'https://api.example.test',
+    OPEN_PORTAL: 'true',
   } as Env
-  const previewApp = createApp()
+  const openApp = createApp(undefined, api.fetchApi)
+  const origin = 'https://roster.onrender.com'
+
+  const session = await openApp.request(`${origin}/api/session`, {}, openEnv)
+  expect(await session.json()).toMatchObject({
+    mode: 'open',
+    api: true,
+    user: { sub: 'open-portal' },
+  })
+
+  const created = await openApp.request(
+    `${origin}/api/users`,
+    {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(validUser),
+    },
+    openEnv,
+  )
+  expect(created.status).toBe(201)
+
+  // The host proxy ends TLS, so the request URL says http while the browser
+  // sends an https Origin. X-Forwarded-Proto keeps the origin check working.
+  const proxied = await openApp.request(
+    'http://roster.onrender.com/api/users',
+    {
+      method: 'POST',
+      headers: {
+        Origin: 'https://roster.onrender.com',
+        'X-Forwarded-Proto': 'https',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: '', email: 'bad' }),
+    },
+    openEnv,
+  )
+  expect(proxied.status).toBe(400)
+
+  const foreign = await openApp.request(
+    `${origin}/api/users`,
+    {
+      method: 'POST',
+      headers: {
+        Origin: 'https://foreign.example',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(validUser),
+    },
+    openEnv,
+  )
+  expect(foreign.status).toBe(403)
+
+  // Sign-in config always takes priority over the open option.
+  expect(
+    await currentUser(new Request(`${origin}/`), {
+      OPEN_PORTAL: 'true',
+      APP_ORIGIN: origin,
+    } as Env),
+  ).toBeNull()
+  expect(
+    await currentUser(new Request(`${origin}/`), {
+      OPEN_PORTAL: 'true',
+      FREEBUFF_CLIENT_ID: 'client-id',
+    } as Env),
+  ).toBeNull()
+})
+
+test('cloud preview proxy gets a preview session and passes same-origin checks', async () => {
+  const api = fakeApi()
+  const previewEnv: Env = {
+    USER_API_URL: 'https://api.example.test',
+    LOCAL_PREVIEW: 'true',
+    ASSETS: {
+      fetch: async () => new Response('public page'),
+    } as unknown as Fetcher,
+  }
+  const previewApp = createApp(undefined, api.fetchApi)
   const previewOrigin = 'https://pv-demo.freebuff.site'
   // The Cloud preview proxy reaches the Worker on the VM's private address
   // while the browser still sends the public preview origin.
   const target = 'https://10.90.10.224:3000'
 
-  const session = await previewApp.request(`${target}/api/session`, {}, previewEnv)
+  const session = await previewApp.request(
+    `${target}/api/session`,
+    {},
+    previewEnv,
+  )
   expect(await session.json()).toMatchObject({
     mode: 'local',
-    database: true,
+    api: true,
     user: { sub: 'local-preview' },
   })
 
@@ -332,10 +482,7 @@ test('cloud preview proxy gets a preview session and passes same-origin checks',
     `${target}/api/users`,
     {
       method: 'POST',
-      headers: {
-        Origin: previewOrigin,
-        'Content-Type': 'application/json',
-      },
+      headers: { Origin: previewOrigin, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...validUser,
         email: 'preview.user@example.com',
@@ -349,7 +496,7 @@ test('cloud preview proxy gets a preview session and passes same-origin checks',
   const foreign = await previewApp.request(
     `${target}/api/users/${user.id}`,
     {
-      method: 'PATCH',
+      method: 'PUT',
       headers: {
         Origin: 'https://foreign.example',
         'Content-Type': 'application/json',
