@@ -8,20 +8,13 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import {
-  USER_ROLES,
-  USER_STATUSES,
-  type ManagedUser,
-  type Session,
-  type UserRole,
-  type UserStatus,
-} from '../shared/types'
+import type { ManagedUser, Session } from '../shared/types'
 import './style.css'
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
   const body = (await response.json().catch(() => {
-    throw new Error('Could not reach your workspace. Please try again.')
+    throw new Error('Could not reach the user API. Please try again.')
   })) as T & { error?: string }
   if (!response.ok)
     throw new Error(body.error || 'The request failed. Please try again.')
@@ -32,13 +25,9 @@ type IconName =
   | 'plus'
   | 'search'
   | 'users'
-  | 'userCheck'
-  | 'mail'
-  | 'pause'
   | 'pencil'
   | 'trash'
   | 'x'
-  | 'chevronDown'
   | 'logout'
   | 'alert'
   | 'check'
@@ -78,28 +67,6 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
           <path d="M16 3.13a4 4 0 0 1 0 7.75" />
         </svg>
       )
-    case 'userCheck':
-      return (
-        <svg {...props}>
-          <path d="M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-          <circle cx="8.5" cy="7" r="4" />
-          <path d="m16 11 2 2 4-4" />
-        </svg>
-      )
-    case 'mail':
-      return (
-        <svg {...props}>
-          <rect x="3" y="5" width="18" height="14" rx="3" />
-          <path d="m3.5 7 8.5 6 8.5-6" />
-        </svg>
-      )
-    case 'pause':
-      return (
-        <svg {...props}>
-          <circle cx="12" cy="12" r="9" />
-          <path d="M10 9v6M14 9v6" />
-        </svg>
-      )
     case 'pencil':
       return (
         <svg {...props}>
@@ -120,12 +87,6 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
       return (
         <svg {...props}>
           <path d="m6 6 12 12M18 6 6 18" />
-        </svg>
-      )
-    case 'chevronDown':
-      return (
-        <svg {...props}>
-          <path d="m6 9 6 6 6-6" />
         </svg>
       )
     case 'logout':
@@ -152,35 +113,9 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   }
 }
 
-const STATUS_LABELS: Record<UserStatus, string> = {
-  active: 'Active',
-  invited: 'Invited',
-  suspended: 'Suspended',
-}
-const DEPARTMENTS = [
-  'Design',
-  'Engineering',
-  'Finance',
-  'Marketing',
-  'Operations',
-  'People',
-  'Product',
-  'Sales',
-  'Support',
-]
-const STATUS_TABS: Array<{ value: 'all' | UserStatus; label: string }> = [
-  { value: 'all', label: 'All' },
-  ...USER_STATUSES.map((status) => ({
-    value: status,
-    label: STATUS_LABELS[status],
-  })),
-]
 const AVATAR_TONES = ['sage', 'clay', 'violet', 'ocean', 'amber'] as const
 
-type UserDraft = Pick<
-  ManagedUser,
-  'name' | 'email' | 'role' | 'department' | 'status'
->
+type UserDraft = Pick<ManagedUser, 'name' | 'email'>
 
 function initials(name: string) {
   return (
@@ -200,8 +135,10 @@ function avatarTone(value: string) {
   return AVATAR_TONES[hash % AVATAR_TONES.length]!
 }
 
-function formatDate(timestamp: number) {
-  return new Date(timestamp).toLocaleDateString(undefined, {
+function formatDate(value: string) {
+  const date = new Date(value)
+  if (!value || Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -310,9 +247,6 @@ function UserFormModal({
     onSubmit({
       name: String(data.get('name') ?? '').trim(),
       email: String(data.get('email') ?? '').trim(),
-      role: String(data.get('role') ?? 'Member') as UserRole,
-      department: String(data.get('department') ?? '').trim(),
-      status: String(data.get('status') ?? 'active') as UserStatus,
     })
   }
 
@@ -322,8 +256,8 @@ function UserFormModal({
       title={editing ? 'Update user details' : 'Add a new user'}
       description={
         editing
-          ? 'Change their details, role or account status.'
-          : 'Create a record for someone in your workspace.'
+          ? 'Change their name or email address.'
+          : 'Create a record in the user API.'
       }
       onClose={onClose}
     >
@@ -337,7 +271,7 @@ function UserFormModal({
                 defaultValue={user?.name ?? ''}
                 placeholder="e.g. Maya Chen"
                 required
-                maxLength={80}
+                maxLength={100}
                 autoFocus
                 autoComplete="off"
               />
@@ -350,63 +284,12 @@ function UserFormModal({
                 defaultValue={user?.email ?? ''}
                 placeholder="name@company.com"
                 required
-                maxLength={254}
+                maxLength={255}
                 autoComplete="off"
                 spellCheck={false}
               />
             </label>
-            <label className="field">
-              <span>Role</span>
-              <div className="select-wrap">
-                <select name="role" defaultValue={user?.role ?? 'Member'}>
-                  {USER_ROLES.map((role) => (
-                    <option key={role} value={role}>
-                      {role}
-                    </option>
-                  ))}
-                </select>
-                <Icon name="chevronDown" size={16} />
-              </div>
-            </label>
-            <label className="field">
-              <span>Department</span>
-              <input
-                name="department"
-                defaultValue={user?.department ?? ''}
-                placeholder="e.g. Design"
-                required
-                maxLength={60}
-                list="department-options"
-                autoComplete="off"
-              />
-              <datalist id="department-options">
-                {DEPARTMENTS.map((department) => (
-                  <option key={department} value={department} />
-                ))}
-              </datalist>
-            </label>
           </div>
-
-          <fieldset className="status-field">
-            <legend>Account status</legend>
-            <div className="status-choices">
-              {USER_STATUSES.map((status) => (
-                <label className="status-choice" key={status}>
-                  <input
-                    type="radio"
-                    name="status"
-                    value={status}
-                    defaultChecked={(user?.status ?? 'active') === status}
-                  />
-                  <span
-                    className={`status-dot status-dot-${status}`}
-                    aria-hidden="true"
-                  />
-                  {STATUS_LABELS[status]}
-                </label>
-              ))}
-            </div>
-          </fieldset>
 
           {error && (
             <p className="form-error" role="alert">
@@ -468,7 +351,7 @@ function DeleteUserModal({
           </div>
         </div>
         <p className="confirm-warning">
-          This removes {user.name} from your directory. You cannot undo this
+          This removes {user.name} from the user API. You cannot undo this
           action.
         </p>
         {error && (
@@ -503,19 +386,10 @@ function DeleteUserModal({
 function LoadingView() {
   return (
     <div className="loading-view" role="status" aria-live="polite">
-      <span className="sr-only">Loading your user directory…</span>
+      <span className="sr-only">Loading users…</span>
       <div className="skeleton sk-eyebrow" />
       <div className="skeleton sk-title" />
       <div className="skeleton sk-sub" />
-      <div className="stats">
-        {[0, 1, 2, 3].map((item) => (
-          <div className="stat-card loading-stat" key={item}>
-            <div className="skeleton sk-stat-label" />
-            <div className="skeleton sk-stat-value" />
-            <div className="skeleton sk-stat-note" />
-          </div>
-        ))}
-      </div>
       <div className="panel loading-panel">
         <div className="panel-head">
           <div className="skeleton sk-panel-title" />
@@ -529,7 +403,6 @@ function LoadingView() {
                 <div className="skeleton sk-line-main" />
                 <div className="skeleton sk-line-sub" />
               </div>
-              <div className="skeleton sk-pill" />
               <div className="skeleton sk-date" />
             </div>
           ))}
@@ -539,8 +412,15 @@ function LoadingView() {
   )
 }
 
-function AccessView({ session }: { session: Session | null }) {
+function AccessView({
+  session,
+  unavailable = false,
+}: {
+  session: Session | null
+  unavailable?: boolean
+}) {
   const canSignIn = session?.mode === 'freebuff' && !session.user
+  const missingApi = Boolean(session?.user && !session.api)
   return (
     <div className="access-wrap">
       <section className="access-card">
@@ -562,13 +442,31 @@ function AccessView({ session }: { session: Session | null }) {
               Sign in with Freebuff
             </a>
           </>
+        ) : unavailable ? (
+          <>
+            <p className="access-kicker">API unavailable</p>
+            <h2>Could not load users.</h2>
+            <p>
+              The user API did not answer. Check that the service at
+              USER_API_URL is running, then reload this page.
+            </p>
+          </>
+        ) : missingApi ? (
+          <>
+            <p className="access-kicker">API setup</p>
+            <h2>The user API is not connected yet.</h2>
+            <p>
+              Set USER_API_URL to the base URL of the user API, then reload this
+              page.
+            </p>
+          </>
         ) : (
           <>
             <p className="access-kicker">Workspace setup</p>
             <h2>This portal is not ready yet.</h2>
             <p>
-              Sign-in or database setup is incomplete. Please try again later
-              or contact the workspace owner.
+              Sign-in setup is incomplete. Please try again later or contact the
+              workspace owner.
             </p>
           </>
         )}
@@ -582,8 +480,6 @@ function App() {
   const [loaded, setLoaded] = useState(false)
   const [users, setUsers] = useState<ManagedUser[]>([])
   const [query, setQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'all' | UserStatus>('all')
-  const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all')
   const [editor, setEditor] = useState<
     { mode: 'create' } | { mode: 'edit'; user: ManagedUser } | null
   >(null)
@@ -593,6 +489,7 @@ function App() {
   const [formError, setFormError] = useState('')
   const [deleteError, setDeleteError] = useState('')
   const [error, setError] = useState('')
+  const [apiUnavailable, setApiUnavailable] = useState(false)
   const [toast, setToast] = useState('')
 
   useEffect(() => {
@@ -602,14 +499,26 @@ function App() {
         const current = await request<Session>('/api/session')
         if (!live) return
         setSession(current)
-        if (current.user && current.database) {
-          const result = await request<{ users: ManagedUser[] }>('/api/users')
-          if (live) setUsers(result.users)
+        if (current.user && current.api) {
+          try {
+            const result = await request<{ users: ManagedUser[] }>('/api/users')
+            if (live) {
+              setUsers(result.users)
+              setApiUnavailable(false)
+            }
+          } catch (e) {
+            if (live) {
+              setApiUnavailable(true)
+              setError(
+                e instanceof Error ? e.message : 'Could not load users.',
+              )
+            }
+          }
         }
       } catch (e) {
         if (live)
           setError(
-            e instanceof Error ? e.message : 'Could not load your workspace.',
+            e instanceof Error ? e.message : 'Could not load users.',
           )
       } finally {
         if (live) setLoaded(true)
@@ -626,31 +535,19 @@ function App() {
     return () => window.clearTimeout(timer)
   }, [toast])
 
-  const enabled = Boolean(loaded && session?.user && session.database)
-
-  const counts = useMemo(
-    () => ({
-      active: users.filter((user) => user.status === 'active').length,
-      invited: users.filter((user) => user.status === 'invited').length,
-      suspended: users.filter((user) => user.status === 'suspended').length,
-    }),
-    [users],
-  )
+  const enabled = Boolean(loaded && session?.user && session.api)
 
   const filteredUsers = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    return users.filter((user) => {
-      if (statusFilter !== 'all' && user.status !== statusFilter) return false
-      if (roleFilter !== 'all' && user.role !== roleFilter) return false
-      if (!needle) return true
-      return [user.name, user.email, user.role, user.department].some((value) =>
+    if (!needle) return users
+    return users.filter((user) =>
+      [user.name, user.email].some((value) =>
         value.toLowerCase().includes(needle),
-      )
-    })
-  }, [users, query, statusFilter, roleFilter])
+      ),
+    )
+  }, [users, query])
 
-  const hasFilters =
-    query.trim().length > 0 || statusFilter !== 'all' || roleFilter !== 'all'
+  const hasFilter = query.trim().length > 0
 
   function openCreate() {
     setFormError('')
@@ -679,12 +576,6 @@ function App() {
     setDeleteError('')
   }
 
-  function clearFilters() {
-    setQuery('')
-    setStatusFilter('all')
-    setRoleFilter('all')
-  }
-
   async function saveUser(draft: UserDraft) {
     if (!editor || saving) return
     setSaving(true)
@@ -694,7 +585,7 @@ function App() {
       const result = await request<{ user: ManagedUser }>(
         editingUser ? `/api/users/${editingUser.id}` : '/api/users',
         {
-          method: editingUser ? 'PATCH' : 'POST',
+          method: editingUser ? 'PUT' : 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(draft),
         },
@@ -707,8 +598,8 @@ function App() {
         )
         setToast(`${result.user.name} was updated.`)
       } else {
-        setUsers((previous) => [result.user, ...previous])
-        setToast(`${result.user.name} was added to the directory.`)
+        setUsers((previous) => [...previous, result.user])
+        setToast(`${result.user.name} was added.`)
       }
       setEditor(null)
     } catch (e) {
@@ -743,40 +634,12 @@ function App() {
   const accountNote =
     session?.mode === 'local'
       ? 'Preview workspace'
-      : session?.user?.email || 'Signed in'
-  const countLabel = hasFilters
+      : session?.mode === 'open'
+        ? 'Open access'
+        : session?.user?.email || 'Signed in'
+  const countLabel = hasFilter
     ? `${filteredUsers.length} of ${users.length}`
     : `${users.length}`
-  const stats = [
-    {
-      label: 'Total users',
-      value: users.length,
-      note: 'People in your directory',
-      icon: 'users' as const,
-      tone: 'total',
-    },
-    {
-      label: 'Active',
-      value: counts.active,
-      note: 'Currently active',
-      icon: 'userCheck' as const,
-      tone: 'active',
-    },
-    {
-      label: 'Invited',
-      value: counts.invited,
-      note: 'Invitation pending',
-      icon: 'mail' as const,
-      tone: 'invited',
-    },
-    {
-      label: 'Suspended',
-      value: counts.suspended,
-      note: 'Access on hold',
-      icon: 'pause' as const,
-      tone: 'suspended',
-    },
-  ]
 
   return (
     <div className="app-shell">
@@ -829,7 +692,7 @@ function App() {
         <div className="content">
           {!loaded ? (
             <LoadingView />
-          ) : !enabled ? (
+          ) : !enabled || apiUnavailable ? (
             <>
               {error && (
                 <ErrorBanner message={error}>
@@ -842,14 +705,14 @@ function App() {
                   </button>
                 </ErrorBanner>
               )}
-              <AccessView session={session} />
+              <AccessView session={session} unavailable={apiUnavailable} />
             </>
           ) : (
             <>
               {session?.mode === 'local' && (
                 <div className="preview-banner">
                   <span className="preview-dot" aria-hidden="true" />
-                  Preview mode. Changes are saved to this local workspace.
+                  Preview mode. Data is saved in the connected user API.
                 </div>
               )}
 
@@ -858,8 +721,7 @@ function App() {
                   <p className="eyebrow">User directory</p>
                   <h1>User management</h1>
                   <p className="page-sub">
-                    Keep roles, departments and account status up to date in
-                    one clear view.
+                    Add, update, search and remove users through the user API.
                   </p>
                 </div>
                 <button
@@ -885,26 +747,6 @@ function App() {
                 </ErrorBanner>
               )}
 
-              <section className="stats" aria-label="User overview">
-                {stats.map((stat) => (
-                  <article
-                    className={`stat-card${
-                      stat.tone === 'total' ? ' stat-total' : ''
-                    }`}
-                    key={stat.label}
-                  >
-                    <div className="stat-top">
-                      <span className="stat-label">{stat.label}</span>
-                      <span className={`stat-icon stat-icon-${stat.tone}`}>
-                        <Icon name={stat.icon} size={17} />
-                      </span>
-                    </div>
-                    <strong className="stat-value">{stat.value}</strong>
-                    <p className="stat-note">{stat.note}</p>
-                  </article>
-                ))}
-              </section>
-
               <section
                 className="panel"
                 id="users"
@@ -924,7 +766,7 @@ function App() {
                       type="search"
                       value={query}
                       onChange={(event) => setQuery(event.target.value)}
-                      placeholder="Search name, email or team…"
+                      placeholder="Search name or email…"
                       autoComplete="off"
                     />
                     {query && (
@@ -940,54 +782,6 @@ function App() {
                   </label>
                 </div>
 
-                <div className="toolbar">
-                  <div
-                    className="tabs"
-                    role="group"
-                    aria-label="Filter by status"
-                  >
-                    {STATUS_TABS.map((tab) => {
-                      const count =
-                        tab.value === 'all'
-                          ? users.length
-                          : counts[tab.value]
-                      return (
-                        <button
-                          type="button"
-                          className={`tab${
-                            statusFilter === tab.value ? ' active' : ''
-                          }`}
-                          aria-pressed={statusFilter === tab.value}
-                          onClick={() => setStatusFilter(tab.value)}
-                          key={tab.value}
-                        >
-                          {tab.label}
-                          <span>{count}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <div className="select-wrap role-filter">
-                    <select
-                      aria-label="Filter by role"
-                      value={roleFilter}
-                      onChange={(event) =>
-                        setRoleFilter(
-                          event.target.value as 'all' | UserRole,
-                        )
-                      }
-                    >
-                      <option value="all">All roles</option>
-                      {USER_ROLES.map((role) => (
-                        <option key={role} value={role}>
-                          {role}
-                        </option>
-                      ))}
-                    </select>
-                    <Icon name="chevronDown" size={15} />
-                  </div>
-                </div>
-
                 {users.length === 0 ? (
                   <div className="empty-state">
                     <div className="empty-art">
@@ -995,8 +789,8 @@ function App() {
                     </div>
                     <h3>Start your directory</h3>
                     <p>
-                      Add your first user to keep roles, teams and account
-                      status in one clear view.
+                      Add your first user to keep names and email addresses in
+                      one clear view.
                     </p>
                     <button
                       type="button"
@@ -1014,15 +808,14 @@ function App() {
                     </div>
                     <h3>No users found</h3>
                     <p>
-                      Try a different search or clear the filters to see
-                      everyone in your directory.
+                      Try a different search or clear it to see all users.
                     </p>
                     <button
                       type="button"
                       className="secondary-button"
-                      onClick={clearFilters}
+                      onClick={() => setQuery('')}
                     >
-                      Clear filters
+                      Clear search
                     </button>
                   </div>
                 ) : (
@@ -1034,15 +827,10 @@ function App() {
                     <div role="rowgroup">
                       <div className="table-head" role="row">
                         <span role="columnheader">User</span>
-                        <span role="columnheader">Role</span>
-                        <span
-                          role="columnheader"
-                          className="head-department"
-                        >
-                          Department
+                        <span role="columnheader">Added</span>
+                        <span role="columnheader" className="head-updated">
+                          Updated
                         </span>
-                        <span role="columnheader">Status</span>
-                        <span role="columnheader">Joined</span>
                         <span role="columnheader" className="head-actions">
                           Actions
                         </span>
@@ -1066,44 +854,21 @@ function App() {
                             </div>
                           </div>
                           <div
-                            className="cell cell-role"
-                            role="cell"
-                            data-label="Role"
-                          >
-                            <span
-                              className={`role-pill role-${user.role.toLowerCase()}`}
-                            >
-                              {user.role}
-                            </span>
-                          </div>
-                          <div
-                            className="cell cell-department"
-                            role="cell"
-                            data-label="Department"
-                          >
-                            {user.department}
-                          </div>
-                          <div
-                            className="cell cell-status"
-                            role="cell"
-                            data-label="Status"
-                          >
-                            <span
-                              className={`status-pill status-${user.status}`}
-                            >
-                              <i aria-hidden="true" />
-                              {STATUS_LABELS[user.status]}
-                            </span>
-                          </div>
-                          <div
                             className="cell cell-joined"
                             role="cell"
-                            data-label="Joined"
+                            data-label="Added"
                           >
-                            <time
-                              dateTime={new Date(user.createdAt).toISOString()}
-                            >
+                            <time dateTime={user.createdAt || undefined}>
                               {formatDate(user.createdAt)}
+                            </time>
+                          </div>
+                          <div
+                            className="cell cell-updated"
+                            role="cell"
+                            data-label="Updated"
+                          >
+                            <time dateTime={user.updatedAt || undefined}>
+                              {formatDate(user.updatedAt)}
                             </time>
                           </div>
                           <div className="actions-cell" role="cell">
