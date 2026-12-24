@@ -3,11 +3,12 @@ import type { FreebuffAuth, FreebuffUser } from '@freebuff/auth'
 
 export type Env = {
   ASSETS: Fetcher
-  DB?: D1Database
+  USER_API_URL?: string
   FREEBUFF_CLIENT_ID?: string
   FREEBUFF_ISSUER?: string
   APP_ORIGIN?: string
   LOCAL_PREVIEW?: string
+  OPEN_PORTAL?: string
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
@@ -32,6 +33,13 @@ export function isLocalPreview(request: Request, env: Env): boolean {
   // preview name nor loopback reaches the Worker. These hosts stay limited
   // to local development with the preview flag on.
   return CLOUD_PREVIEW_HOST.test(hostname) || isPrivateIPv4(hostname)
+}
+
+// OPEN_PORTAL serves the portal without sign-in when no sign-in config exists.
+// Use it only on hosts where the owner accepts a public workspace.
+export function isOpenPortal(env: Env): boolean {
+  if (env.FREEBUFF_CLIENT_ID || env.APP_ORIGIN) return false
+  return env.OPEN_PORTAL === 'true'
 }
 
 let cached: { key: string; auth: FreebuffAuth } | undefined
@@ -68,6 +76,7 @@ export async function currentUser(
   if (auth) return auth.getUser(request)
   // A single preview identity keeps first run usable without provisioning.
   // This fallback never applies on a hosted origin or to incomplete auth config.
+  if (isOpenPortal(env)) return { sub: 'open-portal', name: 'Guest' }
   return isLocalPreview(request, env)
     ? { sub: 'local-preview', name: 'Local preview' }
     : null
@@ -87,8 +96,17 @@ function cloudPreviewOrigin(request: Request): string | null {
   }
 }
 
+// Render and other hosts end TLS at the proxy, so the request URL says http.
+function requestOrigin(request: Request): string {
+  const url = new URL(request.url)
+  const forwarded = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+  if (forwarded === 'https' || forwarded === 'http') url.protocol = `${forwarded}:`
+  return url.origin
+}
+
 export function appOrigin(request: Request, env: Env): string | null {
   if (env.APP_ORIGIN) return env.APP_ORIGIN
+  if (isOpenPortal(env)) return requestOrigin(request)
   if (!isLocalPreview(request, env)) return null
   // The Cloud preview proxy sends the Worker its private address, but the
   // browser sends the public preview origin. Accept that origin only while
