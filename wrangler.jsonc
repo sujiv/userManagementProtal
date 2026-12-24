@@ -5,14 +5,14 @@
   "compatibility_date": "2026-11-11",
   // Lets the labelled preview identity work on Cloud preview hosts in dev.
   // Published sign-in configuration always takes priority over this flag.
-  "vars": { "LOCAL_PREVIEW": "true" },
+  // USER_API_URL is the base URL of sujiv/userManagementSystem (user-api).
+  "vars": {
+    "LOCAL_PREVIEW": "true",
+    "USER_API_URL": "https://user-api-demo-m3ww.onrender.com"
+  },
   "assets": {
     "binding": "ASSETS",
     "run_worker_first": true,
     "not_found_handling": "single-page-application"
-  },
-  // Only local data during development. Sites provisions its own database.
-  "d1_databases": [
-    { "binding": "DB", "database_name": "web-app", "database_id": "00000000-0000-0000-0000-000000000000" }
-  ]
+  }
 }

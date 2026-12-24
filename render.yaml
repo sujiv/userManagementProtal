@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: roster-portal
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: bun install && bun run build
+    startCommand: bun run start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: USER_API_URL
+        value: https://user-api-demo-m3ww.onrender.com
+      - key: OPEN_PORTAL
+        value: "true"
